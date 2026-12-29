@@ -1,3 +1,4 @@
+
 """Configuration utility CLI command suite (`buttress config`)."""
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from buttress.configuration.precedence import resolve_project_configuration
 from buttress.configuration.schema import generate_json_schema
 from buttress.configuration.validator import validate_configuration_semantics
 from buttress.domain.exceptions import ConfigurationError
+from buttress.utils.atomic_write import update_toml_transaction
 
 console = Console()
 err_console = Console(stderr=True)
@@ -38,19 +40,32 @@ def config_group() -> None:
 def config_validate(ctx: ApplicationContext) -> None:
     """Validate syntax and semantic integrity of the active configuration file."""
     config_file = find_config_file(ctx.project_root, ctx.config_path)
+
     if not config_file:
-        err_console.print("[bold red]Error:[/bold red] No configuration file found to validate.")
+        err_console.print(
+            "[bold red]Error:[/bold red] No configuration file found to validate."
+        )
         sys.exit(3)
 
     try:
         config = load_config(config_file, profile=ctx.profile)
         validate_configuration_semantics(config, config_file)
-        console.print(f"\n[bold green]✓ Configuration file '{config_file.name}' is valid and syntactically sound.[/bold green]\n")
+        console.print(
+            f"\n[bold green]✓ Configuration file '{config_file.name}' "
+            "is valid and syntactically sound.[/bold green]\n"
+        )
         sys.exit(0)
+
     except ConfigurationError as exc:
-        err_console.print(f"\n[bold red]Configuration Validation Failed:[/bold red] {exc.message}")
+        err_console.print(
+            f"\n[bold red]Configuration Validation Failed:[/bold red] {exc.message}"
+        )
+
         if exc.remediation:
-            err_console.print(f"[yellow]Remediation:[/yellow] {exc.remediation}\n")
+            err_console.print(
+                f"[yellow]Remediation:[/yellow] {exc.remediation}\n"
+            )
+
         sys.exit(3)
 
 
@@ -59,7 +74,10 @@ def config_validate(ctx: ApplicationContext) -> None:
 def config_show(ctx: ApplicationContext) -> None:
     """Display normalized effective configuration for current project."""
     config, path = resolve_project_configuration(ctx)
-    console.print(f"\n[bold cyan]Effective Configuration from {path.name}:[/bold cyan]\n")
+
+    console.print(
+        f"\n[bold cyan]Effective Configuration from {path.name}:[/bold cyan]\n"
+    )
     click.echo(json.dumps(config.model_dump(), indent=2))
     console.print()
 
@@ -77,10 +95,13 @@ def config_schema(output_file: Optional[Path]) -> None:
     """Generate and display or export the official Buttress JSON Schema."""
     schema_dict = generate_json_schema()
     schema_str = json.dumps(schema_dict, indent=2)
+
     if output_file:
         output_file.parent.mkdir(parents=True, exist_ok=True)
         output_file.write_text(schema_str, encoding="utf-8")
-        console.print(f"\n[bold green]✓ JSON Schema exported to {output_file}[/bold green]\n")
+        console.print(
+            f"\n[bold green]✓ JSON Schema exported to {output_file}[/bold green]\n"
+        )
     else:
         click.echo(schema_str)
 
@@ -89,20 +110,34 @@ def config_schema(output_file: Optional[Path]) -> None:
 @click.option(
     "--from-import-linter",
     "import_linter_file",
-    type=click.Path(exists=True, file_okay=True, dir_okay=False, path_type=Path),
+    type=click.Path(
+        exists=True,
+        file_okay=True,
+        dir_okay=False,
+        path_type=Path,
+    ),
     help="Path to legacy .importlinter or INI file to migrate.",
 )
 @click.option(
     "--from-tach",
     "tach_file",
-    type=click.Path(exists=True, file_okay=True, dir_okay=False, path_type=Path),
+    type=click.Path(
+        exists=True,
+        file_okay=True,
+        dir_okay=False,
+        path_type=Path,
+    ),
     help="Path to legacy tach.toml file to migrate.",
 )
 @click.option(
     "-o",
     "--output",
     "output_file",
-    type=click.Path(file_okay=True, dir_okay=False, path_type=Path),
+    type=click.Path(
+        file_okay=True,
+        dir_okay=False,
+        path_type=Path,
+    ),
     default=None,
     help="Target path to save migrated buttress.toml (defaults to stdout).",
 )
@@ -112,42 +147,97 @@ def config_migrate(
     output_file: Optional[Path],
 ) -> None:
     """Migrate legacy Import Linter or Tach configuration to buttress.toml."""
+
     if sys.version_info >= (3, 11):
         import tomllib
     else:
         import tomli as tomllib
 
     if not import_linter_file and not tach_file:
-        err_console.print("[bold red]Error:[/bold red] Specify either --from-import-linter or --from-tach.")
+        err_console.print(
+            "[bold red]Error:[/bold red] Specify either "
+            "--from-import-linter or --from-tach."
+        )
         sys.exit(2)
 
     migrated_dict: dict[str, Any] = {}
 
+    # Migrate Import Linter configuration.
     if import_linter_file:
         try:
             content = import_linter_file.read_text(encoding="utf-8")
             migrated_dict = migrate_import_linter_ini(content)
+
         except Exception as exc:
-            err_console.print(f"[bold red]Migration Error:[/bold red] Failed to parse Import Linter file: {exc}")
+            err_console.print(
+                f"[bold red]Migration Error:[/bold red] "
+                f"Failed to parse Import Linter file: {exc}"
+            )
             sys.exit(3)
 
+    # Migrate Tach configuration.
     elif tach_file:
         try:
             content = tach_file.read_text(encoding="utf-8")
             tach_dict = tomllib.loads(content)
             migrated_dict = migrate_tach_toml(tach_dict)
+
         except Exception as exc:
-            err_console.print(f"[bold red]Migration Error:[/bold red] Failed to parse Tach TOML file: {exc}")
+            err_console.print(
+                f"[bold red]Migration Error:[/bold red] "
+                f"Failed to parse Tach TOML file: {exc}"
+            )
             sys.exit(3)
 
-    is_pyproject = output_file is not None and output_file.name == "pyproject.toml"
-    toml_output = render_to_toml_string(migrated_dict, wrap_tool_buttress=is_pyproject)
+    # Determine whether the output is a pyproject.toml file.
+    is_pyproject = (
+        output_file is not None
+        and output_file.name == "pyproject.toml"
+    )
+
+    toml_output = render_to_toml_string(
+        migrated_dict,
+        wrap_tool_buttress=is_pyproject,
+    )
 
     if output_file:
         output_file.parent.mkdir(parents=True, exist_ok=True)
-        output_file.write_text(toml_output, encoding="utf-8")
-        console.print(f"\n[bold green]✓ Migrated configuration saved to {output_file}[/bold green]\n")
+
+        if is_pyproject:
+
+            def update_config(data: dict) -> None:
+                tool = data.setdefault("tool", {})
+
+                if not isinstance(tool, dict):
+                    raise ConfigurationError(
+                        "'tool' in pyproject.toml must be a TOML table."
+                    )
+
+                buttress = tool.setdefault("buttress", {})
+
+                if not isinstance(buttress, dict):
+                    raise ConfigurationError(
+                        "'tool.buttress' in pyproject.toml must be a TOML table."
+                    )
+
+                buttress.update(migrated_dict)
+
+            try:
+                update_toml_transaction(output_file, update_config)
+
+            except ConfigurationError as exc:
+                err_console.print(
+                    f"[bold red]Configuration Error:[/bold red] {exc.message}"
+                )
+                sys.exit(3)
+
+        else:
+            output_file.write_text(toml_output, encoding="utf-8")
+
+        console.print(
+            f"\n[bold green]✓ Migrated configuration saved to "
+            f"{output_file}[/bold green]\n"
+        )
+
     else:
         click.echo(toml_output)
-
-

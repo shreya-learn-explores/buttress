@@ -13,6 +13,8 @@ from buttress.configuration.discovery import (
     discover_project_packages,
     discover_source_roots,
 )
+from buttress.domain.exceptions import ConfigurationError
+from buttress.utils.atomic_write import update_toml_transaction
 
 console = Console()
 err_console = Console(stderr=True)
@@ -132,9 +134,35 @@ def init_cmd(
             for pkg in packages
         ]
 
-    # Write configuration atomically
-    from buttress.utils.atomic_write import atomic_write_toml
-    atomic_write_toml(target_path, config_dict)
+    # Preserve existing pyproject.toml tables.
+    if target_path.name == "pyproject.toml":
+
+        def update_config(data: dict) -> None:
+            tool = data.setdefault("tool", {})
+            if not isinstance(tool, dict):
+                raise ConfigurationError(
+                    "'tool' in pyproject.toml must be a TOML table."
+                )
+
+            buttress = tool.setdefault("buttress", {})
+            if not isinstance(buttress, dict):
+                raise ConfigurationError(
+                    "'tool.buttress' in pyproject.toml must be a TOML table."
+                )
+
+            buttress.update(config_dict)
+
+        try:
+            update_toml_transaction(target_path, update_config)
+        except ConfigurationError as exc:
+            err_console.print(
+                f"[bold red]Configuration Error:[/bold red] {exc.message}"
+            )
+            raise click.exceptions.Exit(3)
+
+    else:
+        from buttress.utils.atomic_write import atomic_write_toml
+        atomic_write_toml(target_path, config_dict)
 
     console.print(f"[bold green]✓ Successfully initialized Buttress configuration at {target_path}[/bold green]")
     console.print("Next steps:")
