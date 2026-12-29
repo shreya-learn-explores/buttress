@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import click
 from rich.console import Console
@@ -137,7 +137,7 @@ def init_cmd(
     # Preserve existing pyproject.toml tables.
     if target_path.name == "pyproject.toml":
 
-        def update_config(data: dict) -> None:
+        def update_config(data: dict[str, Any]) -> None:
             tool = data.setdefault("tool", {})
             if not isinstance(tool, dict):
                 raise ConfigurationError(
@@ -158,7 +158,7 @@ def init_cmd(
             err_console.print(
                 f"[bold red]Configuration Error:[/bold red] {exc.message}"
             )
-            raise click.exceptions.Exit(3)
+            raise click.exceptions.Exit(3) from None
 
     else:
         from buttress.utils.atomic_write import atomic_write_toml
@@ -169,3 +169,8 @@ def init_cmd(
     console.print("  1. Run [cyan]buttress scan[/cyan] to inspect discovered imports and modules.")
     console.print("  2. Run [cyan]buttress sync[/cyan] to record discovered module dependencies.")
     console.print("  3. Run [cyan]buttress check[/cyan] to enforce architectural contracts.\n")
+
+
+
+
+

@@ -205,7 +205,7 @@ def config_migrate(
 
         if is_pyproject:
 
-            def update_config(data: dict) -> None:
+            def update_config(data: dict[str, Any]) -> None:
                 tool = data.setdefault("tool", {})
 
                 if not isinstance(tool, dict):
@@ -241,3 +241,4 @@ def config_migrate(
 
     else:
         click.echo(toml_output)
+
