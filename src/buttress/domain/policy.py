@@ -31,7 +31,7 @@ class DeprecatedDependency:
             self.source == "*"
             or self.source == source_mod
             or source_mod.startswith(f"{self.source}.")
-            or fnmatch.fnmatch(source_mod, self.source)
+            or fnmatch.fnmatchcase(source_mod, self.source)
         )
         if not src_match:
             return False
@@ -40,7 +40,7 @@ class DeprecatedDependency:
             self.target == "*"
             or self.target == target_mod
             or target_mod.startswith(f"{self.target}.")
-            or fnmatch.fnmatch(target_mod, self.target)
+            or fnmatch.fnmatchcase(target_mod, self.target)
         )
         return tgt_match
 
@@ -81,7 +81,7 @@ class ModulePolicy:
                 return True
             if allowed == target_module or target_module.startswith(f"{allowed}."):
                 return True
-            if fnmatch.fnmatch(target_module, allowed):
+            if fnmatch.fnmatchcase(target_module, allowed):
                 return True
         return False
 
@@ -90,7 +90,7 @@ class ModulePolicy:
         for forbidden in self.cannot_depend_on:
             if forbidden == target_module or target_module.startswith(f"{forbidden}."):
                 return True
-            if fnmatch.fnmatch(target_module, forbidden):
+            if fnmatch.fnmatchcase(target_module, forbidden):
                 return True
         return False
 
@@ -101,7 +101,7 @@ class ModulePolicy:
         for vis in self.visibility:
             if vis == dependent_module or dependent_module.startswith(f"{vis}."):
                 return True
-            if fnmatch.fnmatch(dependent_module, vis):
+            if fnmatch.fnmatchcase(dependent_module, vis):
                 return True
         return False
 

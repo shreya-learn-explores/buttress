@@ -17,7 +17,7 @@ from buttress.domain.finding import Severity
 from buttress.domain.graph import DependencyGraph
 from buttress.domain.import_statement import ImportKind, ImportStatement
 from buttress.domain.module import SourceLocation
-from buttress.domain.policy import ModulePolicy
+from buttress.domain.policy import DeprecatedDependency, ModulePolicy
 
 
 class TestForbiddenContract:
@@ -626,6 +626,82 @@ class TestModulePolicyContract:
         assert [f.id for f in findings] == ["visibility_breach_pkg.caller_pkg.other"]
 
     @pytest.mark.parametrize("wildcard", ["*", "**"])
+    @pytest.mark.parametrize("fallback_first", [True, False])
+    def test_source_dependency_policy_specificity(self, wildcard: str, fallback_first: bool) -> None:
+        loc = SourceLocation(Path("app/caller.py"), 1, 0)
+        graph = DependencyGraph.from_import_statements([
+            ImportStatement("app.api", "app.db", loc, ImportKind.DIRECT),
+            ImportStatement("app.api.child", "app.db", loc, ImportKind.DIRECT),
+            ImportStatement("app.api.child", "app.api.helpers", loc, ImportKind.DIRECT),
+            ImportStatement("app.other", "app.db", loc, ImportKind.DIRECT),
+        ])
+        specific = ModulePolicy(path="app.api", depends_on=("app.db",))
+        fallback = ModulePolicy(path=wildcard)
+        policies = [fallback, specific] if fallback_first else [specific, fallback]
+        findings = ModulePolicyContract(policies=policies).evaluate(graph).findings
+        assert [f.id for f in findings] == ["undeclared_dep_app.other_app.db"]
+
+    def test_source_dependency_policy_most_specific_empty_and_prohibited(self) -> None:
+        loc = SourceLocation(Path("app/caller.py"), 1, 0)
+        graph = DependencyGraph.from_import_statements([
+            ImportStatement("app.api.empty", "app.db", loc, ImportKind.DIRECT),
+            ImportStatement("app.api.restricted", "app.db", loc, ImportKind.DIRECT),
+            ImportStatement("app.api.allowed", "app.db", loc, ImportKind.DIRECT),
+            ImportStatement("app.api.allowed", "app.utility", loc, ImportKind.DIRECT),
+            ImportStatement("app.other", "app.db", loc, ImportKind.DIRECT),
+        ])
+        policies = [
+            ModulePolicy(path="*", depends_on=("*",), cannot_depend_on=("app.db",)),
+            ModulePolicy(path="app.api", depends_on=("app.db",)),
+            ModulePolicy(path="app.api.empty"),
+            ModulePolicy(path="app.api.restricted", depends_on=("*",), cannot_depend_on=("app.db",)),
+            ModulePolicy(path="app.utility", is_utility=True),
+        ]
+        findings = ModulePolicyContract(policies=policies).evaluate(graph).findings
+        assert sorted(f.id for f in findings) == [
+            "cannot_depend_app.api.restricted_app.db",
+            "cannot_depend_app.other_app.db",
+            "undeclared_dep_app.api.empty_app.db",
+        ]
+
+    def test_source_dependency_policy_preserves_first_match_ties(self) -> None:
+        loc = SourceLocation(Path("app/caller.py"), 1, 0)
+        graph = DependencyGraph.from_import_statements([
+            ImportStatement("app.api", "app.db", loc, ImportKind.DIRECT),
+            ImportStatement("app.other", "app.db", loc, ImportKind.DIRECT),
+        ])
+        policies = [
+            ModulePolicy(path="**", depends_on=("app.db",)),
+            ModulePolicy(path="*", cannot_depend_on=("app.db",)),
+            ModulePolicy(path="app.api", depends_on=("app.db",)),
+            ModulePolicy(path="app.api", cannot_depend_on=("app.db",)),
+        ]
+        assert ModulePolicyContract(policies=policies).evaluate(graph).findings == ()
+
+    def test_source_dependency_policy_aggregates_deprecation_directives(self) -> None:
+        loc = SourceLocation(Path("app/caller.py"), 1, 0)
+        graph = DependencyGraph.from_import_statements([
+            ImportStatement("app.api", "app.legacy", loc, ImportKind.DIRECT),
+            ImportStatement("app.api.child", "app.api.old", loc, ImportKind.DIRECT),
+            ImportStatement("app.other", "app.legacy", loc, ImportKind.DIRECT),
+        ])
+        warning = DeprecatedDependency(source="app.api", target="app.legacy", reason="Migrate")
+        internal = DeprecatedDependency(source="app.api", target="app.api.old", reason="Internal migration")
+        expired = DeprecatedDependency(source="*", target="app.legacy", remove_by="2000-01-01")
+        policies = [
+            ModulePolicy(path="*", depends_on=("*",), deprecated_dependencies=(warning,)),
+            ModulePolicy(path="**", deprecated_dependencies=(expired, internal, warning)),
+            ModulePolicy(path="app.api", depends_on=("app.legacy",), deprecated_dependencies=(warning,)),
+        ]
+        findings = ModulePolicyContract(policies=policies).evaluate(graph).findings
+        assert sorted((f.id, f.severity.value) for f in findings) == [
+            ("deprecated_dep_app.api.child_app.api.old", Severity.WARNING.value),
+            ("deprecated_dep_app.api_app.legacy", Severity.ERROR.value),
+            ("deprecated_dep_app.api_app.legacy", Severity.WARNING.value),
+            ("deprecated_dep_app.other_app.legacy", Severity.ERROR.value),
+        ]
+
+    @pytest.mark.parametrize("wildcard", ["*", "**"])
     def test_wildcard_unchecked_fallback(self, wildcard: str) -> None:
         fallback = ModulePolicy(path=wildcard, is_unchecked=True)
         specific = ModulePolicy(path="pkg.secret", visibility=("pkg.admin",))
@@ -880,4 +956,126 @@ class TestContractRegistry:
         ]
         assert len(set(all_seven)) == 7
 
+    def test_filter_ignored_edges_does_not_mark_out_of_scope_rules_as_matched(self) -> None:
+        """Issue #193: unrelated repo edges must not hide stale ignore_imports rules."""
+        from buttress.contracts.declarative import DeclarativeContract
+        from buttress.domain.graph import DependencyEdge
+        from buttress.domain.policy import ModulePolicy
 
+        unrelated_graph = DependencyGraph(
+            nodes={"a", "b", "x", "y"},
+            edges={"x": {"y": DependencyEdge("x", "y")}},
+        )
+
+        # ForbiddenContract with allow_indirect=False and allow_indirect=True must both report unmatched_ignore
+        for allow_indirect in (False, True):
+            res = ForbiddenContract(
+                name="f",
+                source_modules=["a"],
+                forbidden_modules=["b"],
+                allow_indirect=allow_indirect,
+                ignore_imports=["x -> y"],
+            ).evaluate(unrelated_graph)
+            assert [f.id for f in res.findings] == ["unmatched_ignore_x -> y"]
+
+        # DeclarativeContract (forbidden mode, allow_indirect=False), IndependenceContract,
+        # PublicInterfaceContract, and ModulePolicyContract must also report unmatched_ignore
+        decl_res = DeclarativeContract(
+            name="decl",
+            mode="forbidden",
+            source_modules=["a"],
+            forbidden_modules=["b"],
+            allow_indirect=False,
+            ignore_imports=["x -> y"],
+        ).evaluate(unrelated_graph)
+        assert [f.id for f in decl_res.findings] == ["unmatched_ignore_x -> y"]
+
+        ind_res = IndependenceContract(
+            name="ind",
+            modules=["a", "b"],
+            ignore_imports=["x -> y"],
+        ).evaluate(unrelated_graph)
+        assert [f.id for f in ind_res.findings] == ["unmatched_ignore_x -> y"]
+
+        pub_res = PublicInterfaceContract(
+            name="pub",
+            module_path="a",
+            public_interface=["api"],
+            ignore_imports=["x -> y"],
+        ).evaluate(unrelated_graph)
+        assert [f.id for f in pub_res.findings] == ["unmatched_ignore_x -> y"]
+
+        mp_res = ModulePolicyContract(
+            name="mp",
+            policies=[ModulePolicy(path="a", cannot_depend_on=("b",))],
+            ignore_imports=["x -> y"],
+        ).evaluate(unrelated_graph)
+        assert [f.id for f in mp_res.findings] == ["unmatched_ignore_x -> y"]
+
+    def test_forbidden_allow_indirect_false_still_honors_in_scope_intermediate_ignore(self) -> None:
+        """In-scope intermediate edges on a forbidden path remain ignored and matched."""
+        from buttress.domain.graph import DependencyEdge
+
+        chain_graph = DependencyGraph(
+            nodes={"a", "c", "b", "x", "y"},
+            edges={
+                "a": {"c": DependencyEdge("a", "c")},
+                "c": {"b": DependencyEdge("c", "b")},
+                "x": {"y": DependencyEdge("x", "y")},
+            },
+        )
+        res = ForbiddenContract(
+            name="f",
+            source_modules=["a"],
+            forbidden_modules=["b"],
+            allow_indirect=False,
+            ignore_imports=["a -> c"],
+        ).evaluate(chain_graph)
+        assert res.passed
+        assert res.findings == ()
+
+    def test_self_loop_does_not_mark_path_contract_ignore_as_matched(self) -> None:
+        """Self-loops cannot lie on simple paths and must not hide stale ignore_imports rules."""
+        from buttress.contracts.declarative import DeclarativeContract
+        from buttress.domain.graph import DependencyEdge
+
+        graph = DependencyGraph(
+            nodes={"a", "b"},
+            edges={
+                "a": {"a": DependencyEdge("a", "a"), "b": DependencyEdge("a", "b")},
+            },
+        )
+        forbidden_res = ForbiddenContract(
+            name="f",
+            source_modules=["a"],
+            forbidden_modules=["b"],
+            allow_indirect=False,
+            ignore_imports=["a -> a"],
+        ).evaluate(graph)
+        assert [f.id for f in forbidden_res.findings] == [
+            "forbidden_a_b",
+            "unmatched_ignore_a -> a",
+        ]
+
+        decl_res = DeclarativeContract(
+            name="decl",
+            mode="forbidden",
+            source_modules=["a"],
+            forbidden_modules=["b"],
+            allow_indirect=False,
+            ignore_imports=["a -> a"],
+        ).evaluate(graph)
+        assert [f.id for f in decl_res.findings] == [
+            "forbidden_a_b",
+            "unmatched_ignore_a -> a",
+        ]
+
+        ind_res = IndependenceContract(
+            name="ind",
+            modules=["a", "b"],
+            ignore_imports=["a -> a"],
+        ).evaluate(graph)
+        assert [f.id for f in ind_res.findings] == [
+            "independence_a_b",
+            "unmatched_ignore_a -> a",
+        ]

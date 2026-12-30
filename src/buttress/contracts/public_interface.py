@@ -53,14 +53,18 @@ class PublicInterfaceContract(BaseContract):
         """Validate that external modules only access declared public interface symbols."""
         start_time = time.time()
         findings: list[Finding] = []
-        ignore_rules = [IgnoreRule(rule) for rule in self.ignore_imports]
-        graph = filter_ignored_edges(graph, ignore_rules)
-
         # Find all modules belonging to this interface package
         internal_nodes = {
             n for n in graph.nodes
             if n == self.module_path or n.startswith(f"{self.module_path}.")
         }
+
+        ignore_rules = [IgnoreRule(rule) for rule in self.ignore_imports]
+        graph = filter_ignored_edges(
+            graph,
+            ignore_rules,
+            edge_in_scope=lambda src, tgt: tgt in internal_nodes and src not in internal_nodes,
+        )
 
         for target_node in sorted(internal_nodes):
             importers = graph.direct_dependents(target_node)

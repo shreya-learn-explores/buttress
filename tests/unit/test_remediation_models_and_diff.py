@@ -12,6 +12,7 @@ from buttress.remediation.models import (
     RemediationPlan,
     RemediationProposal,
     RemediationScope,
+    SafetyClassification,
     TransactionRecord,
 )
 
@@ -476,3 +477,103 @@ def test_conflict_detector_both_apis_detect_conflicts_across_equivalent_paths() 
         assert len(by_id[pid]) == 3
     assert "p_other" not in by_id
     assert "p_case" not in by_id
+
+
+def test_conflict_detector_resolves_relative_and_absolute_paths_with_project_root() -> None:
+    assert ConflictDetector.normalize_path("/proj/src/a.py", project_root="/proj") == "src/a.py"
+    assert ConflictDetector.normalize_path("src/a.py", project_root="/proj") == "src/a.py"
+    assert ConflictDetector.normalize_path(r"C:\proj\src\a.py", project_root=r"C:\proj") == "src/a.py"
+    assert ConflictDetector.normalize_path("/other/src/a.py", project_root="/proj") == "/other/src/a.py"
+
+    p_rel = RemediationProposal(
+        proposal_id="p_rel",
+        finding_id="f1",
+        rule_id="r1",
+        rule_name="Relative rule",
+        fixability=FixabilityStatus.AUTOMATIC,
+        safety=SafetyClassification.SAFE,
+        explanation="Relative edit",
+        file_path="src/a.py",
+        edits=(FileEdit(Path("src/a.py"), 1, 0, 1, 5, "a", "x = 1"),),
+    )
+    p_abs = RemediationProposal(
+        proposal_id="p_abs",
+        finding_id="f2",
+        rule_id="r2",
+        rule_name="Absolute rule",
+        fixability=FixabilityStatus.AUTOMATIC,
+        safety=SafetyClassification.SAFE,
+        explanation="Absolute edit",
+        file_path="/proj/src/a.py",
+        edits=(FileEdit(Path("/proj/src/a.py"), 1, 0, 1, 5, "b", "x = 1"),),
+    )
+
+    conflicts = ConflictDetector.detect_conflicts([p_rel, p_abs], project_root="/proj")
+    assert len(conflicts) == 1
+    assert "Conflict in 'src/a.py':" in conflicts[0]
+
+    by_id = ConflictDetector.find_conflicting_proposals([p_rel, p_abs], project_root="/proj")
+    assert set(by_id.keys()) == {"p_rel", "p_abs"}
+
+
+def test_conflict_detector_detects_overlap_between_relative_and_custom_absolute_proposals(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from buttress.domain.finding import Finding, Severity, SourceLocation
+    from buttress.remediation.rules.custom import CustomRemediationRule
+
+    class _Rule(CustomRemediationRule):
+        @property
+        def rule_id(self) -> str:
+            return "custom_test"
+
+        @property
+        def name(self) -> str:
+            return "Custom Test"
+
+        def can_remediate(self, finding: Finding, context: object = None) -> bool:
+            return True
+
+        def evaluate(self, finding: Finding, context: object = None) -> RemediationProposal:
+            return self.rewrite_import_at_finding(
+                finding=finding,
+                old_module="legacy.mod",
+                new_module="modern.mod",
+                context=context,
+            )
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    target_file = src_dir / "a.py"
+    target_file.write_text("import legacy.mod\n", encoding="utf-8")
+
+    finding = Finding(
+        id="f_custom",
+        rule_name="forbidden_import",
+        contract_type="custom",
+        severity=Severity.ERROR,
+        message="Forbidden import",
+        location=SourceLocation(file_path=Path("src/a.py"), line=1, column=1),
+    )
+    context = SimpleNamespace(root=tmp_path)
+    p_custom = _Rule().evaluate(finding, context=context)
+    p_rel = RemediationProposal(
+        proposal_id="p_rel_builtin",
+        finding_id="f_builtin",
+        rule_id="builtin_rule",
+        rule_name="Builtin Rule",
+        fixability=FixabilityStatus.AUTOMATIC,
+        safety=SafetyClassification.SAFE,
+        explanation="Relative edit on same line",
+        file_path="src/a.py",
+        edits=(FileEdit(Path("src/a.py"), 1, 0, 1, 17, "import other.mod", "import legacy.mod"),),
+    )
+
+    conflicts = ConflictDetector.detect_conflicts([p_rel, p_custom], project_root=tmp_path)
+    assert len(conflicts) == 1
+    assert "Conflict in 'src/a.py':" in conflicts[0]
+
+    by_id = ConflictDetector.find_conflicting_proposals([p_rel, p_custom], project_root=tmp_path)
+    assert set(by_id.keys()) == {"p_rel_builtin", p_custom.proposal_id}

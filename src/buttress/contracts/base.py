@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections import deque
+from collections.abc import Callable
 from typing import Any, Optional, Sequence
 
 from buttress.domain.contract import BaseContract as BaseContract
@@ -21,6 +23,7 @@ __all__ = [
     "expand_module_patterns",
     "filter_ignored_edges",
     "matches_any_ignore_rule",
+    "reachable_nodes",
 ]
 
 
@@ -110,11 +113,31 @@ def matches_any_ignore_rule(
     return matched
 
 
+def reachable_nodes(
+    graph: DependencyGraph,
+    starts: set[str],
+    *,
+    reverse: bool = False,
+) -> set[str]:
+    """Return all nodes in graph reachable from starts (or able to reach starts when reverse=True)."""
+    visited: set[str] = {node for node in starts if node in graph.nodes}
+    queue = deque(visited)
+    neighbors = graph.direct_dependents if reverse else graph.direct_dependencies
+    while queue:
+        current = queue.popleft()
+        for nxt in neighbors(current):
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
+    return visited
+
+
 def filter_ignored_edges(
     graph: DependencyGraph,
     ignore_rules: Sequence[IgnoreRule],
+    edge_in_scope: Callable[[str, str], bool] | None = None,
 ) -> DependencyGraph:
-    """Return a graph copy omitting edges matched by ignore_rules, recording matches on all rules."""
+    """Return a graph copy omitting in-scope edges matched by ignore_rules."""
     if not ignore_rules:
         return graph
 
@@ -122,7 +145,9 @@ def filter_ignored_edges(
     for src in sorted(graph.nodes):
         targets_kept: dict[str, DependencyEdge] = {}
         for tgt in sorted(graph.direct_dependencies(src)):
-            if matches_any_ignore_rule(src, tgt, ignore_rules):
+            if (edge_in_scope is None or edge_in_scope(src, tgt)) and matches_any_ignore_rule(
+                src, tgt, ignore_rules
+            ):
                 continue
             edge = graph.get_edge(src, tgt)
             if edge is not None:

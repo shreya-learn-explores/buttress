@@ -74,7 +74,7 @@ class Suppression:
 
         # Check source module match (exact or glob pattern)
         source = finding.import_chain[0] if finding.import_chain else finding.id
-        if not (self.source_module == source or fnmatch.fnmatch(source, self.source_module)):
+        if not (self.source_module == source or fnmatch.fnmatchcase(source, self.source_module)):
             return False
 
         # Check target module match if target is constrained
@@ -82,7 +82,7 @@ class Suppression:
             target = finding.import_chain[-1] if len(finding.import_chain) > 1 else None
             if not target:
                 return False
-            if not (self.target_module == target or fnmatch.fnmatch(target, self.target_module)):
+            if not (self.target_module == target or fnmatch.fnmatchcase(target, self.target_module)):
                 return False
 
         return True

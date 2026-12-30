@@ -310,18 +310,25 @@ export async function renderOverview(container, { isStale, onCleanup }) {
 
   // Row 3 Col 3: Verification, Baseline Drift & Git Impact
   const activityBody = document.getElementById("ov-activity-body");
+  const nonGitFallback = impactRes?.is_git === false && impactRes.all_tests_triggered;
+  const testCount = impactRes?.impacted_tests?.length ?? 0;
   const impactedCount = (impactRes?.impacted_modules || []).length;
   const impactPct = impactRes?.all_tests_triggered ? 100 : Math.min(100, Math.round((impactedCount / totalModules) * 100));
   const txs = (historyRes?.transactions || []).slice(0, 3);
 
-  activityBody.innerHTML = `
+  const impactSummary = nonGitFallback
+    ? '<div class="text-strong" style="margin-bottom:12px;">All tests (non-Git fallback)</div>'
+    : `
     <div style="margin-bottom:12px;">
       <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
         <span class="text-secondary">Working Tree Blast Radius</span>
         <span class="mono text-strong" style="font-weight:600;">${impactPct}%</span>
       </div>
       <div class="bar-track"><div class="bar-fill ${impactPct > 50 ? "warn" : ""}" style="width:${impactPct}%;"></div></div>
-    </div>
+    </div>`;
+
+  activityBody.innerHTML = `
+    ${impactSummary}
     <div class="kv-list">
       <div class="kv-row">
         <span class="kv-key">Baseline Drift</span>
@@ -331,7 +338,7 @@ export async function renderOverview(container, { isStale, onCleanup }) {
       </div>
       <div class="kv-row">
         <span class="kv-key">Affected Tests</span>
-        <span class="kv-val mono">${(impactRes?.impacted_tests || []).length} file${(impactRes?.impacted_tests || []).length === 1 ? "" : "s"}</span>
+        <span class="kv-val mono">${nonGitFallback ? "All tests" : `${testCount} file${testCount === 1 ? "" : "s"}`}</span>
       </div>
       <div class="kv-row">
         <span class="kv-key">Remediation Transactions</span>

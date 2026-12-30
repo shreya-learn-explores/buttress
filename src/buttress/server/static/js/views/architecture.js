@@ -82,6 +82,7 @@ export async function renderArchitecture(container, { isStale, onCleanup }) {
   const svgEl = document.getElementById("main-graph-svg");
   const tableViewEl = document.getElementById("accessible-table-view");
   const detailsBody = document.getElementById("arch-details-body");
+  const emptyDetails = detailsBody.innerHTML;
   const summaryEl = document.getElementById("arch-graph-summary");
 
   const nodes = rawGraph.nodes || [];
@@ -190,12 +191,26 @@ export async function renderArchitecture(container, { isStale, onCleanup }) {
     if (query) filteredNodes = filteredNodes.filter((n) => n.id.toLowerCase().includes(query));
 
     const allowedIds = new Set(filteredNodes.map((n) => n.id));
+    if (selectedId && !allowedIds.has(selectedId)) {
+      nodeSeq++; // Ignore any pending detail response for the hidden selection.
+      selectedId = null;
+      store.set({ selectedModule: null });
+      detailsBody.innerHTML = emptyDetails;
+    }
+
     const filteredEdges = (rawGraph.edges || []).filter((e) => allowedIds.has(e.source) && allowedIds.has(e.target));
 
-    const filteredGraph = { nodes: filteredNodes, edges: filteredEdges, cycles: rawGraph.cycles || [] };
+    const cycles = (rawGraph.cycles || []).filter((cycle) => cycle.every((id) => allowedIds.has(id)));
+    const filteredGraph = { nodes: filteredNodes, edges: filteredEdges, cycles };
     const layout = computeClusteredLayout(filteredGraph, { groupBy });
 
-    summaryEl.textContent = `${filteredNodes.length} modules · ${layout.clusters.length} containers · ${filteredEdges.length} edges · ${(rawGraph.cycles || []).length} cycles`;
+    const count = (n, label) => `${n} ${label}${n === 1 ? "" : "s"}`;
+    summaryEl.textContent = [
+      count(filteredNodes.length, "module"),
+      count(layout.clusters.length, "container"),
+      count(filteredEdges.length, "edge"),
+      count(cycles.length, "cycle"),
+    ].join(" · ");
 
     controller?.destroy();
     renderGraphSvg(svgEl, layout, { selectedId, interactive: true, focusEdgesOnly });

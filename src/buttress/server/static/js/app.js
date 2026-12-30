@@ -331,6 +331,10 @@ async function init() {
   });
 
   window.addEventListener("hashchange", () => {
+    const hashViewKey = normalizeViewKey(window.location.hash);
+    if (hashViewKey === store.get().activeView) {
+      return;
+    }
     switchView(window.location.hash);
   });
 

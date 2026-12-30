@@ -18,6 +18,7 @@ from buttress.contracts.base import (
     expand_module_patterns,
     filter_ignored_edges,
     matches_any_ignore_rule,
+    reachable_nodes,
 )
 from buttress.domain.contract import BaseContract, ContractResult
 from buttress.domain.finding import Finding, Severity, compute_finding_fingerprint
@@ -287,7 +288,16 @@ class DeclarativeContract(BaseContract):
         all_nodes = set(graph.nodes)
         sources = expand_module_patterns(self.source_modules, all_nodes, as_packages=self.as_packages)
         targets = expand_module_patterns(self.forbidden_modules, all_nodes, as_packages=self.as_packages)
-        search_graph = graph if self.allow_indirect else filter_ignored_edges(graph, self.ignore_rules)
+        if self.allow_indirect:
+            search_graph = graph
+        else:
+            from_sources = reachable_nodes(graph, sources)
+            to_targets = reachable_nodes(graph, targets, reverse=True)
+            search_graph = filter_ignored_edges(
+                graph,
+                self.ignore_rules,
+                edge_in_scope=lambda src, tgt: src != tgt and src in from_sources and tgt in to_targets,
+            )
 
         for src in sorted(sources):
             if self.allow_indirect:

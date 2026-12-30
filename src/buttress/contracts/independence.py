@@ -13,6 +13,7 @@ from buttress.contracts.base import (
     create_unmatched_ignore_findings,
     expand_module_patterns,
     filter_ignored_edges,
+    reachable_nodes,
 )
 from buttress.domain.contract import BaseContract, ContractResult
 from buttress.domain.finding import Finding, Severity, compute_finding_fingerprint
@@ -59,7 +60,17 @@ class IndependenceContract(BaseContract):
             expand_module_patterns([mod], all_nodes)
             for mod in self.modules
         ]
-        search_graph = filter_ignored_edges(graph, self.ignore_rules)
+        from_groups = [reachable_nodes(graph, grp) for grp in module_groups]
+        to_groups = [reachable_nodes(graph, grp, reverse=True) for grp in module_groups]
+        search_graph = filter_ignored_edges(
+            graph,
+            self.ignore_rules,
+            edge_in_scope=lambda src, tgt: src != tgt and any(
+                i != j and src in from_groups[i] and tgt in to_groups[j]
+                for i in range(len(module_groups))
+                for j in range(len(module_groups))
+            ),
+        )
 
         # For every pair of distinct module groups
         for i in range(len(module_groups)):

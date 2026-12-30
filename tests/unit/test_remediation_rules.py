@@ -553,6 +553,150 @@ def test_lazy_import_wrapper_splits_multi_symbol_import(tmp_path: Path, mock_con
     assert "def run_a():\n    from sibling_mod import util_a\n    return util_a()" in proposal.diff.modified_content
 
 
+def test_lazy_import_wrapper_targets_correct_dotted_alias_with_shared_root(
+    tmp_path: Path, mock_context
+):
+    file_p = tmp_path / "pkg" / "mod.py"
+    file_p.parent.mkdir()
+
+    file_p.write_text(
+        "import pkg.good, pkg.bad\n"
+        "\n"
+        "def run():\n"
+        "    return pkg.bad.call()\n",
+        encoding="utf-8",
+    )
+
+    finding = Finding(
+        id="f_lazy_shared_root",
+        rule_name="acyclic_siblings",
+        contract_type="acyclic_siblings",
+        severity=Severity.ERROR,
+        message="Circular sibling cycle on 'pkg.bad'",
+        location=SourceLocation(
+            file_path=Path("pkg/mod.py"),
+            line=1,
+            column=0,
+        ),
+        import_chain=("pkg.mod", "pkg.bad"),
+    )
+
+    rule = LazyImportWrapperRule()
+
+    assert rule.can_remediate(finding, mock_context)
+
+    proposal = rule.evaluate(finding, mock_context)
+
+    assert proposal.fixability == FixabilityStatus.AUTOMATIC
+    assert proposal.diff is not None
+
+    modified = proposal.diff.modified_content
+
+    # pkg.good must remain at module level.
+    assert "import pkg.good" in modified
+
+    # pkg.bad must be deferred into run().
+    assert (
+        "def run():\n"
+        "    import pkg.bad\n"
+        "    return pkg.bad.call()"
+    ) in modified
+
+    # The original combined import must no longer exist.
+    assert "import pkg.good, pkg.bad" not in modified
+
+
+def test_shared_root_dotted_alias_rules_with_as_aliases_and_message_targeting(
+    tmp_path: Path, mock_context
+):
+    # RemoveUnusedForbiddenImportRule on unused shared-root dotted imports
+    rem_file = tmp_path / "pkg" / "rem_mod.py"
+    rem_file.parent.mkdir(exist_ok=True)
+    rem_file.write_text("import pkg.good, pkg.bad\nx = 1\n", encoding="utf-8")
+    rem_finding = Finding(
+        id="f_rem_shared_root",
+        rule_name="forbidden",
+        contract_type="forbidden",
+        severity=Severity.ERROR,
+        message="Forbidden import 'pkg.bad'",
+        location=SourceLocation(file_path=Path("pkg/rem_mod.py"), line=1, column=0),
+        import_chain=("pkg.rem_mod", "pkg.bad"),
+    )
+    rem_rule = RemoveUnusedForbiddenImportRule()
+    assert rem_rule.can_remediate(rem_finding, mock_context)
+    rem_prop = rem_rule.evaluate(rem_finding, mock_context)
+    assert rem_prop.fixability == FixabilityStatus.AUTOMATIC
+    assert rem_prop.diff is not None
+    assert rem_prop.diff.modified_content == "import pkg.good\nx = 1\n"
+
+    # WrapTypeCheckingGuardRule on annotation-only shared-root dotted import
+    tc_file = tmp_path / "pkg" / "tc_mod.py"
+    tc_file.write_text(
+        "import pkg.good, pkg.bad\n\ndef f(x: 'pkg.bad.T') -> None:\n    pass\n",
+        encoding="utf-8",
+    )
+    tc_finding = Finding(
+        id="f_tc_shared_root",
+        rule_name="forbidden",
+        contract_type="forbidden",
+        severity=Severity.ERROR,
+        message="Forbidden import 'pkg.bad'",
+        location=SourceLocation(file_path=Path("pkg/tc_mod.py"), line=1, column=0),
+        import_chain=("pkg.tc_mod", "pkg.bad"),
+    )
+    tc_rule = WrapTypeCheckingGuardRule()
+    assert tc_rule.can_remediate(tc_finding, mock_context)
+    tc_prop = tc_rule.evaluate(tc_finding, mock_context)
+    assert tc_prop.fixability == FixabilityStatus.AUTOMATIC
+    assert tc_prop.diff is not None
+    assert "import pkg.good" in tc_prop.diff.modified_content
+    assert "if TYPE_CHECKING:\n    import pkg.bad" in tc_prop.diff.modified_content
+    assert "import pkg.bad" not in tc_prop.diff.modified_content.split("if TYPE_CHECKING:", 1)[0]
+
+    # LazyImportWrapperRule with `as` aliases and with message-only targeting (no import_chain)
+    lazy_file = tmp_path / "pkg" / "lazy_alias.py"
+    lazy_file.write_text(
+        "import pkg.good as g, pkg.bad as b\n\ndef run():\n    return b.call()\n",
+        encoding="utf-8",
+    )
+    lazy_finding = Finding(
+        id="f_lazy_as_shared_root",
+        rule_name="acyclic_siblings",
+        contract_type="acyclic_siblings",
+        severity=Severity.ERROR,
+        message="Circular sibling cycle on 'pkg.bad'",
+        location=SourceLocation(file_path=Path("pkg/lazy_alias.py"), line=1, column=0),
+        import_chain=("pkg.lazy_alias", "pkg.bad"),
+    )
+    lazy_rule = LazyImportWrapperRule()
+    assert lazy_rule.can_remediate(lazy_finding, mock_context)
+    lazy_prop = lazy_rule.evaluate(lazy_finding, mock_context)
+    assert lazy_prop.fixability == FixabilityStatus.AUTOMATIC
+    assert lazy_prop.diff is not None
+    assert "import pkg.good as g" in lazy_prop.diff.modified_content
+    assert "def run():\n    import pkg.bad as b\n    return b.call()" in lazy_prop.diff.modified_content
+
+    lazy_msg_file = tmp_path / "pkg" / "lazy_msg.py"
+    lazy_msg_file.write_text(
+        "import pkg.good, pkg.bad\n\ndef run():\n    return pkg.bad.call()\n",
+        encoding="utf-8",
+    )
+    lazy_msg_finding = Finding(
+        id="f_lazy_msg_only",
+        rule_name="acyclic_siblings",
+        contract_type="acyclic_siblings",
+        severity=Severity.ERROR,
+        message="Circular sibling cycle on 'pkg.bad'",
+        location=SourceLocation(file_path=Path("pkg/lazy_msg.py"), line=1, column=0),
+    )
+    assert lazy_rule.can_remediate(lazy_msg_finding, mock_context)
+    lazy_msg_prop = lazy_rule.evaluate(lazy_msg_finding, mock_context)
+    assert lazy_msg_prop.fixability == FixabilityStatus.AUTOMATIC
+    assert lazy_msg_prop.diff is not None
+    assert "import pkg.good" in lazy_msg_prop.diff.modified_content
+    assert "def run():\n    import pkg.bad\n    return pkg.bad.call()" in lazy_msg_prop.diff.modified_content
+
+
 def test_lazy_import_wrapper_supports_class_methods(tmp_path: Path, mock_context):
     file_p = tmp_path / "pkg" / "mod.py"
     file_p.parent.mkdir()
@@ -788,15 +932,15 @@ def test_resolve_import_target_single_import_from_package_precision(tmp_path: Pa
     assert isinstance(node_rel_unq, ast.ImportFrom)
     assert sym_rel_unq == "fm"
 
-    # 5. Unresolvable relative ImportFrom (node.module is None) against qualified target fails safely
-    tree_rel_qual = ast.parse("from . import forbidden_mod\n")
+    # 5. Relative ImportFrom that does not import the target's name fails safely
+    tree_rel_qual = ast.parse("from . import other_mod\n")
     node_rel_qual, sym_rel_qual = SourceCodeTransformer.resolve_import_target(
         tree_rel_qual, 1, target_module="pkg.forbidden_mod"
     )
     assert node_rel_qual is None
     assert sym_rel_qual is None
 
-    tree_rel_multi = ast.parse("import os; from . import forbidden_mod\n")
+    tree_rel_multi = ast.parse("import os; from . import other_mod\n")
     node_rel_multi, sym_rel_multi = SourceCodeTransformer.resolve_import_target(
         tree_rel_multi, 1, target_module="pkg.forbidden_mod"
     )
@@ -805,9 +949,9 @@ def test_resolve_import_target_single_import_from_package_precision(tmp_path: Pa
 
     p_rel = tmp_path / "relative_unresolvable.py"
     p_rel.write_text(
-        "from . import forbidden_mod\n\n"
-        "def run(x: 'forbidden_mod.T'):\n"
-        "    return forbidden_mod.val\n",
+        "from . import other_mod\n\n"
+        "def run(x: 'other_mod.T'):\n"
+        "    return other_mod.val\n",
         encoding="utf-8",
     )
     f_rel = Finding(
@@ -1227,3 +1371,66 @@ def test_remove_unused_forbidden_import_allows_plain_annassign_reassignment(
     ast.parse(updated)
     assert "import forbidden_mod" not in updated
     assert "forbidden_mod: int = 1" in updated
+def test_lazy_import_wrapper_rejects_docstring_with_return(
+    tmp_path: Path, mock_context
+):
+    file_p = tmp_path / "mod.py"
+    file_p.write_text(
+        "import sibling_mod\n\n"
+        "def compute_result():\n"
+        '    "Compute result."; return sibling_mod.make()\n',
+        encoding="utf-8",
+    )
+
+    finding = Finding(
+        id="f_docstring_return",
+        rule_name="acyclic_siblings",
+        contract_type="acyclic_siblings",
+        severity=Severity.ERROR,
+        message="Circular dependency on sibling_mod",
+        location=SourceLocation(
+            file_path=Path("mod.py"), line=1, column=0
+        ),
+        import_chain=("mod", "sibling_mod"),
+    )
+
+    rule = LazyImportWrapperRule()
+    proposal = rule.evaluate(finding, mock_context)
+
+    assert proposal.fixability == FixabilityStatus.MANUAL
+    assert not proposal.edits
+
+
+def test_lazy_import_wrapper_rejects_variadic_annotations(
+    tmp_path: Path, mock_context
+):
+    file_p = tmp_path / "mod.py"
+
+    for prefix in ("def", "async def"):
+        for parameter in ("*args", "**kwargs"):
+            file_p.write_text(
+                "import sibling_mod\n\n"
+                f"{prefix} compute_result("
+                f"{parameter}: sibling_mod.MyType):\n"
+                "    return sibling_mod.make()\n",
+                encoding="utf-8",
+            )
+
+            finding = Finding(
+                id="f_variadic_annotation",
+                rule_name="acyclic_siblings",
+                contract_type="acyclic_siblings",
+                severity=Severity.ERROR,
+                message="Circular dependency on sibling_mod",
+                location=SourceLocation(
+                    file_path=Path("mod.py"), line=1, column=0
+                ),
+                import_chain=("mod", "sibling_mod"),
+            )
+
+            rule = LazyImportWrapperRule()
+
+            assert not rule.can_remediate(finding, mock_context)
+            proposal = rule.evaluate(finding, mock_context)
+            assert proposal.fixability == FixabilityStatus.MANUAL
+            assert not proposal.edits

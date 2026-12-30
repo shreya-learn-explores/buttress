@@ -41,6 +41,8 @@ export async function renderViolations(container, { isStale }) {
               <option value="all">All Severities</option>
               <option value="error">Error</option>
               <option value="warning">Warning</option>
+              <option value="info">Info</option>
+              <option value="hint">Hint</option>
             </select>
             <select id="vio-status-filter" class="select select-sm" aria-label="Filter by status">
               <option value="active">Active Only</option>
@@ -90,6 +92,7 @@ export async function renderViolations(container, { isStale }) {
   const tableWrap = document.getElementById("vio-table-wrap");
   const pageBar = document.getElementById("vio-pagination");
   const detailEl = document.getElementById("vio-detail-panel");
+  const emptyDetails = detailEl.innerHTML;
 
   async function inspectViolation(findingId) {
     if (!findingId) return;
@@ -190,6 +193,13 @@ export async function renderViolations(container, { isStale }) {
 
   function renderTable() {
     const filtered = getFilteredList();
+    if (selectedId && !filtered.some((v) => v.id === selectedId)) {
+      inspectSeq++; // Ignore any pending detail response for the hidden selection.
+      selectedId = null;
+      store.set({ selectedFindingId: null });
+      detailEl.innerHTML = emptyDetails;
+    }
+
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     if (currentPage > totalPages) currentPage = totalPages;
 
@@ -255,11 +265,8 @@ export async function renderViolations(container, { isStale }) {
       rules.map((r) => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join("");
 
     renderTable();
-    if (selectedId && all.some((v) => v.id === selectedId)) {
-      inspectViolation(selectedId);
-    } else if (all.length > 0 && !selectedId) {
-      inspectViolation(all[0].id);
-    }
+    const initialId = selectedId ?? getFilteredList()[0]?.id;
+    if (initialId) inspectViolation(initialId);
   }
 
   [sevEl, statusEl, ruleEl].forEach((el) =>

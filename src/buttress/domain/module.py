@@ -113,7 +113,7 @@ class ModuleId:
             regex_pattern = "^" + re.escape(pattern).replace(r"\*\*", ".*").replace(r"\*", r"[^.]+") + "$"
             return bool(re.match(regex_pattern, self.name))
 
-        return fnmatch.fnmatch(self.name, pattern)
+        return fnmatch.fnmatchcase(self.name, pattern)
 
     def __str__(self) -> str:
         return self.name

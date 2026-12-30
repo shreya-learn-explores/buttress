@@ -1,5 +1,6 @@
 """Unit tests for AST-aware surgical source transformations."""
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -279,6 +280,158 @@ def test_transformer_removes_single_module_from_multi_import():
     assert modified == "import os\nx = os.getcwd()\n"
 
 
+def test_transformer_removes_correct_dotted_alias_with_shared_root():
+    source = "import pkg.good, pkg.bad\nx = 1\n"
+
+    modified, _ = SourceCodeTransformer.remove_import(
+        Path("test.py"),
+        source,
+        target_line=1,
+        target_module="pkg.bad",
+    )
+
+    assert modified == "import pkg.good\nx = 1\n"
+
+
+def test_transformer_wraps_correct_dotted_alias_with_shared_root():
+    source = (
+        "import pkg.good, pkg.bad\n"
+        "\n"
+        "def run(value: 'pkg.bad.Type'):\n"
+        "    pass\n"
+    )
+
+    modified, _ = SourceCodeTransformer.wrap_in_type_checking(
+        Path("test.py"),
+        source,
+        target_line=1,
+        target_module="pkg.bad",
+    )
+
+    # The unrelated import must remain at module level.
+    assert "import pkg.good" in modified
+
+    # Only pkg.bad should be moved into TYPE_CHECKING.
+    assert "if TYPE_CHECKING:\n    import pkg.bad" in modified
+    assert "if TYPE_CHECKING:\n    import pkg.good" not in modified
+
+    before_guard = modified.split("if TYPE_CHECKING:", 1)[0]
+    assert "import pkg.bad" not in before_guard
+
+
+def test_transformer_dotted_alias_edge_cases():
+    # Exact match must beat an earlier suffix match.
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "import a.pkg.bad, pkg.bad\n",
+            target_line=1,
+            target_module="pkg.bad",
+        )[0]
+        == "import a.pkg.bad\n"
+    )
+
+    # Distinct `as` aliases for the same module/symbol must respect `symbol`.
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "import pkg.bad as b1, pkg.bad as b2\n",
+            target_line=1,
+            symbol="b2",
+            target_module="pkg.bad",
+        )[0]
+        == "import pkg.bad as b1\n"
+    )
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "from pkg import bad as b1, bad as b2\n",
+            target_line=1,
+            symbol="b2",
+            target_module="pkg.bad",
+        )[0]
+        == "from pkg import bad as b1\n"
+    )
+
+    # Message-only targeting must select the quoted dotted alias, not the shared root.
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "import pkg.good, pkg.bad\nx = 1\n",
+            target_line=1,
+            message="Forbidden import 'pkg.bad'",
+        )[0]
+        == "import pkg.good\nx = 1\n"
+    )
+    wrapped_msg, _ = SourceCodeTransformer.wrap_in_type_checking(
+        Path("test.py"),
+        "import pkg.good, pkg.bad\n\ndef f(x: 'pkg.bad.T') -> None:\n    pass\n",
+        target_line=1,
+        message="Forbidden import 'pkg.bad'",
+    )
+    assert "import pkg.good" in wrapped_msg
+    assert "if TYPE_CHECKING:\n    import pkg.bad" in wrapped_msg
+    assert "import pkg.bad" not in wrapped_msg.split("if TYPE_CHECKING:", 1)[0]
+
+    # Exact symbol match must beat root-package fallback (`import pkg.sub, pkg`).
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "import pkg.sub, pkg\n",
+            target_line=1,
+            symbol="pkg",
+        )[0]
+        == "import pkg.sub\n"
+    )
+
+    # Aliased dotted imports, repeated imports, backslash multiline, and relative ImportFrom.
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "import pkg.good as g, pkg.bad as b\nx = g.val\n",
+            target_line=1,
+            target_module="pkg.bad",
+        )[0]
+        == "import pkg.good as g\nx = g.val\n"
+    )
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "import pkg.good, \\\n    pkg.bad, \\\n    pkg.other\nx = 1\n",
+            target_line=1,
+            target_module="pkg.bad",
+        )[0]
+        == "import pkg.good, pkg.other\nx = 1\n"
+    )
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "import pkg.bad, pkg.good, pkg.bad\n",
+            target_line=1,
+            target_module="pkg.bad",
+        )[0]
+        == "import pkg.good, pkg.bad\n"
+    )
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "from .pkg import good, bad\n",
+            target_line=1,
+            target_module="app.pkg.bad",
+        )[0]
+        == "from .pkg import good\n"
+    )
+    assert (
+        SourceCodeTransformer.remove_import(
+            Path("test.py"),
+            "import pkg.good, pkg.bad; import other\n",
+            target_line=1,
+            target_module="pkg.bad",
+        )[0]
+        == "import pkg.good; import other\n"
+    )
+
+
 def test_transformer_handles_semicolon_lines_in_remove_and_wrap():
     assert (
         SourceCodeTransformer.remove_import(Path("test.py"), "import bad; x = 1\n", target_line=1, symbol="bad")[0]
@@ -323,3 +476,125 @@ def test_transformer_wrap_in_type_checking_injects_future_when_split_touches_lin
     )
     assert modified.startswith("from __future__ import annotations\n\nfrom mod import B")
     assert "if TYPE_CHECKING:\n    from mod import A" in modified
+
+
+def test_wrap_type_checking_does_not_reuse_aliased_import():
+    source = (
+        "from typing import TYPE_CHECKING as TC\n"
+        "from pkg.bad import Model\n"
+        "\n"
+        "def process(item: Model) -> None:\n"
+        "    pass\n"
+    )
+
+    modified, _ = SourceCodeTransformer.wrap_in_type_checking(
+        Path("test.py"), source, target_line=2
+    )
+
+    assert "from typing import TYPE_CHECKING as TC" in modified.splitlines()
+    assert "from typing import TYPE_CHECKING" in modified.splitlines()
+    assert "if TYPE_CHECKING:\n    from pkg.bad import Model" in modified
+
+
+def test_wrap_type_checking_ignores_conditional_type_checking_import():
+    source = (
+        "if False:\n"
+        "    from typing import TYPE_CHECKING\n"
+        "from pkg.bad import Model\n"
+        "\n"
+        "def process(item: Model) -> None:\n"
+        "    pass\n"
+    )
+
+    modified, _ = SourceCodeTransformer.wrap_in_type_checking(
+        Path("test.py"), source, target_line=3
+    )
+
+    lines = modified.splitlines()
+    assert "    from typing import TYPE_CHECKING" in lines
+    assert "from typing import TYPE_CHECKING" in lines
+    assert "if TYPE_CHECKING:\n    from pkg.bad import Model" in modified
+
+
+def test_wrap_type_checking_does_not_reuse_nested_guard():
+    source = (
+        "def helper():\n"
+        "    if TYPE_CHECKING:\n"
+        "        from pkg.types import Existing\n"
+        "\n"
+        "from pkg.bad import Model\n"
+        "\n"
+        "def process(item: Model) -> None:\n"
+        "    pass\n"
+    )
+
+    modified, _ = SourceCodeTransformer.wrap_in_type_checking(
+        Path("test.py"), source, target_line=5
+    )
+
+    assert "if TYPE_CHECKING:" in modified.splitlines()
+    assert "    if TYPE_CHECKING:" in modified.splitlines()
+    assert "from typing import TYPE_CHECKING" in modified.splitlines()
+    assert (
+        "\nfrom typing import TYPE_CHECKING\n\n"
+        "if TYPE_CHECKING:\n"
+        "    from pkg.bad import Model"
+    ) in modified
+
+
+def test_wrap_type_checking_preserves_multiline_module_docstring():
+    source = (
+        '"""Line 1\n'
+        'Line 2\n'
+        '"""\n'
+        "if True:\n"
+        "    from pkg.bad import A, B\n"
+    )
+
+    modified, _ = SourceCodeTransformer.wrap_in_type_checking(
+        Path("test.py"),
+        source,
+        target_line=5,
+        symbol="A",
+    )
+
+    assert modified.startswith('"""Line 1\nLine 2\n"""\n')
+    assert "from __future__ import annotations" in modified
+    assert "from typing import TYPE_CHECKING" in modified
+    assert "if TYPE_CHECKING:\n    from pkg.bad import A" in modified
+    assert "    from pkg.bad import B" in modified
+    assert modified.index("from __future__ import annotations") < modified.index(
+        "from typing import TYPE_CHECKING"
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "expected"),
+    [
+        ("from . import db\n", "myapp.services.db", "db"),
+        ("from .. import db\n", "myapp.db", "db"),
+        ("from . import db as database\n", "myapp.services.db", "database"),
+        ("from . import cache, db\n", "myapp.services.db", "db"),
+        ("import os; from . import db\n", "myapp.services.db", "db"),
+        ("from . import cache\n", "myapp.services.db", None),
+        ("from . import cache as db\n", "myapp.services.db", None),
+        ("import os; from . import cache as db\n", "myapp.services.db", None),
+    ],
+)
+def test_resolve_import_target_package_relative_import(
+    source: str, target: str, expected: str | None
+) -> None:
+    node, symbol = SourceCodeTransformer.resolve_import_target(
+        ast.parse(source), 1, target_module=target
+    )
+    assert symbol == expected
+    assert (node is None) == (expected is None)
+
+
+def test_remove_package_relative_import_keeps_other_names() -> None:
+    source = "from . import cache, db\n"
+    result, edits = SourceCodeTransformer.remove_import(
+        Path("service.py"), source, 1, target_module="myapp.services.db"
+    )
+    assert result == "from . import cache\n"
+    assert edits

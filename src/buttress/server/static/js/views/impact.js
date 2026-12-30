@@ -41,12 +41,15 @@ export async function renderTestImpact(container, { isStale, onCleanup }) {
       lastTests = impact.impacted_tests || [];
       copyBtn.disabled = lastTests.length === 0 && !impact.all_tests_triggered;
 
+      const nonGitFallback = impact.is_git === false && impact.all_tests_triggered;
       const totalMods = Math.max(1, project?.total_modules || 1);
       const changed = impact.changed_modules || [];
       const impacted = impact.impacted_modules || [];
       const impactRatio = impact.all_tests_triggered ? 100 : Math.min(100, Math.round((impacted.length / totalMods) * 100));
 
-      body.innerHTML = `
+      const summary = nonGitFallback
+        ? emptyStateHtml("All tests (non-Git fallback)", impact.reason || "Run the full test suite.")
+        : `
         <div class="kpi-grid" style="margin-bottom:16px;">
           <div class="kpi-card">
             <span class="kpi-label">Changed Modules</span>
@@ -79,8 +82,9 @@ export async function renderTestImpact(container, { isStale, onCleanup }) {
             <div class="bar-fill ${impactRatio > 50 ? "warn" : ""}" style="width:${impactRatio}%;"></div>
           </div>
         </div>
+      `;
 
-        <div class="bento-grid-2">
+      const modulePanel = nonGitFallback ? "" : `
           <div class="panel">
             <div class="panel-header">
               <span class="panel-title">Impacted Modules (${impacted.length})</span>
@@ -106,7 +110,17 @@ export async function renderTestImpact(container, { isStale, onCleanup }) {
               }
             </div>
           </div>
+      `;
 
+      if (nonGitFallback && !lastTests.length) {
+        body.innerHTML = summary;
+        return;
+      }
+
+      body.innerHTML = `
+        ${summary}
+        <div class="${nonGitFallback ? "" : "bento-grid-2"}">
+          ${modulePanel}
           <div class="panel">
             <div class="panel-header">
               <span class="panel-title">Affected Test Suites (${lastTests.length})</span>

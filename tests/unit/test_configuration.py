@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from buttress.application.context import ApplicationContext
 from buttress.configuration.discovery import (
@@ -17,6 +18,7 @@ from buttress.configuration.precedence import resolve_project_configuration
 from buttress.configuration.schema import export_json_schema, generate_json_schema
 from buttress.configuration.validator import validate_configuration_semantics
 from buttress.domain.exceptions import (
+    ConfigurationError,
     ConflictingConfigurationError,
     MissingConfigurationError,
     UnknownContractTypeError,
@@ -286,6 +288,124 @@ class TestSemanticValidation:
         assert config.contracts[1]["type"] == "layers"
 
 
+class TestContractNormalization:
+    """Tests for strict validation of grouped dictionary-style contract configurations."""
+
+    def test_valid_grouped_list_automatically_assigns_type(self) -> None:
+        config = ButtressConfig(
+            contracts={  # type: ignore[arg-type]
+                "layers": [
+                    {"name": "LayersRule", "layers": ["api", "service", "db"]}
+                ]
+            }
+        )
+        assert isinstance(config.contracts, list)
+        assert len(config.contracts) == 1
+        assert config.contracts[0]["name"] == "LayersRule"
+        assert config.contracts[0]["type"] == "layers"
+
+    def test_invalid_non_dict_list_entry_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="entry at index 0"):
+            ButtressConfig(
+                contracts={  # type: ignore[arg-type]
+                    "layers": ["invalid_entry"]
+                }
+            )
+
+    def test_invalid_integer_group_value_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Contract group 'forbidden'"):
+            ButtressConfig(
+                contracts={  # type: ignore[arg-type]
+                    "forbidden": 123
+                }
+            )
+
+    def test_invalid_string_group_value_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Contract group 'layers'"):
+            ButtressConfig(
+                contracts={  # type: ignore[arg-type]
+                    "layers": "not_a_table"
+                }
+            )
+
+    def test_invalid_boolean_group_value_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Contract group 'independence'"):
+            ButtressConfig(
+                contracts={  # type: ignore[arg-type]
+                    "independence": True
+                }
+            )
+
+    def test_invalid_none_group_value_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="Contract group 'acyclic_siblings'"):
+            ButtressConfig(
+                contracts={  # type: ignore[arg-type]
+                    "acyclic_siblings": None
+                }
+            )
+
+    def test_mixed_valid_and_invalid_entries_rejected(self) -> None:
+        with pytest.raises(ValidationError, match="entry at index 1"):
+            ButtressConfig(
+                contracts={  # type: ignore[arg-type]
+                    "layers": [
+                        {"name": "ValidRule", "layers": ["api", "db"]},
+                        "invalid_entry",
+                    ]
+                }
+            )
+
+    def test_valid_grouped_single_dictionary_normalization(self) -> None:
+        config = ButtressConfig(
+            contracts={  # type: ignore[arg-type]
+                "forbidden": {
+                    "name": "NoLegacy",
+                    "source_modules": ["app.api"],
+                    "forbidden_modules": ["app.legacy"],
+                }
+            }
+        )
+        assert isinstance(config.contracts, list)
+        assert len(config.contracts) == 1
+        assert config.contracts[0]["name"] == "NoLegacy"
+        assert config.contracts[0]["type"] == "forbidden"
+
+    def test_existing_list_style_configuration_unaffected(self) -> None:
+        config = ButtressConfig(
+            contracts=[
+                {"name": "RuleA", "type": "forbidden", "source_modules": ["a"], "forbidden_modules": ["b"]},
+                {"name": "RuleB", "type": "independence", "modules": ["x", "y"]},
+            ]
+        )
+        assert len(config.contracts) == 2
+        assert config.contracts[0]["type"] == "forbidden"
+        assert config.contracts[1]["type"] == "independence"
+
+    def test_explicit_contract_type_not_overwritten(self) -> None:
+        config = ButtressConfig(
+            contracts={  # type: ignore[arg-type]
+                "layers": [
+                    {"name": "LayersRule", "type": "custom", "layers": ["api", "db"]}
+                ]
+            }
+        )
+        assert config.contracts[0]["type"] == "custom"
+
+    def test_load_config_converts_validation_error_to_configuration_error(
+        self, tmp_path: Path
+    ) -> None:
+        cfg_file = tmp_path / "buttress.toml"
+        cfg_file.write_text(
+            """
+[contracts]
+forbidden = 123
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ConfigurationError, match="Validation error"):
+            load_config(cfg_file)
+
+
 class TestJsonSchemaAndPrecedence:
     def test_generate_json_schema(self) -> None:
         schema = generate_json_schema()
@@ -392,3 +512,89 @@ def test_patch_toml_dict_value_handles_empty_nested_and_special_values() -> None
     }
     assert "[existing]" not in patched
     assert "[meta]" not in patched
+
+
+def test_patch_toml_ignores_table_headers_inside_multiline_strings() -> None:
+    import sys
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    from buttress.configuration.writer import patch_toml_keys_preserving_comments
+
+    for delimiter in ('"""', "'''"):
+        original = f"notes = {delimiter}\n[tool.buttress]\n{delimiter}\nstrict = true\n"
+        patched = patch_toml_keys_preserving_comments(original, {"strict": False})
+        assert tomllib.loads(patched) == {
+            "notes": "[tool.buttress]\n",
+            "strict": False,
+        }
+
+    pyproject = (
+        '[project]\nname = "demo"\n'
+        'notes = """\n[tool.buttress]\n"""\n\n'
+        "[tool.buttress]\nstrict = true\n"
+    )
+    patched_pyproject = patch_toml_keys_preserving_comments(
+        pyproject,
+        {"strict": False},
+        is_pyproject=True,
+    )
+    assert tomllib.loads(patched_pyproject) == {
+        "project": {"name": "demo", "notes": "[tool.buttress]\n"},
+        "tool": {"buttress": {"strict": False}},
+    }
+
+
+def test_patch_toml_preserves_keys_after_triple_quoted_array_items() -> None:
+    import sys
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    from buttress.configuration.writer import patch_toml_keys_preserving_comments
+
+    for delimiter in ('"""', "'''"):
+        for array_line in (
+            f"items = [\n    {delimiter}a\nb{delimiter}]\n",
+            f"items = [{delimiter}a\nb{delimiter}]\n",
+        ):
+            original = array_line + "strict = true\nother = 1\n"
+            patched = patch_toml_keys_preserving_comments(original, {"items": ["x"]})
+            assert tomllib.loads(patched) == {
+                "items": ["x"],
+                "strict": True,
+                "other": 1,
+            }
+
+
+def test_patch_toml_handles_nested_arrays_without_corruption() -> None:
+    import sys
+
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    from buttress.configuration.writer import patch_toml_keys_preserving_comments
+
+    original = 'exclude_patterns = [\n["a"]\n]\nstrict = true\n'
+    patched_strict = patch_toml_keys_preserving_comments(original, {"strict": False})
+    assert tomllib.loads(patched_strict) == {
+        "exclude_patterns": [["a"]],
+        "strict": False,
+    }
+    assert '["a"]' in patched_strict
+
+    patched_array = patch_toml_keys_preserving_comments(
+        original,
+        {"exclude_patterns": [["b"]]},
+    )
+    assert tomllib.loads(patched_array) == {
+        "exclude_patterns": [["b"]],
+        "strict": True,
+    }

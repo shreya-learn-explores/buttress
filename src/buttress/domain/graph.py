@@ -583,13 +583,17 @@ class DependencyGraph:
             if current == target and len(current_path) > 1:
                 results.append(list(current_path))
                 return
-            for neighbor in self.direct_dependencies(
-                current, include_type_checking=include_type_checking
+            for neighbor in sorted(
+                self.direct_dependencies(
+                    current, include_type_checking=include_type_checking
+                )
             ):
-                if neighbor not in current_path:
-                    current_path.append(neighbor)
-                    dfs(neighbor, current_path)
-                    current_path.pop()
+                is_cycle_closure = source == target and neighbor == source
+                if neighbor in current_path and not is_cycle_closure:
+                    continue
+                current_path.append(neighbor)
+                dfs(neighbor, current_path)
+                current_path.pop()
 
         dfs(source, [source])
         return results

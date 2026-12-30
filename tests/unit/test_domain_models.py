@@ -13,7 +13,7 @@ from buttress.domain.module import (
     SourceFile,
     SourceLocation,
 )
-from buttress.domain.policy import ModulePolicy
+from buttress.domain.policy import DeprecatedDependency, ModulePolicy
 from buttress.domain.suppression import (
     Suppression,
     SuppressionKind,
@@ -85,6 +85,13 @@ class TestModuleId:
         assert not mod.matches_pattern("myapp.domain.*")
         assert not mod.matches_pattern("other.**")
 
+    def test_matches_pattern_is_case_sensitive(self) -> None:
+        mod = ModuleId("MyApp.Domain.Models")
+
+        assert mod.matches_pattern("MyApp.Domain.*")
+        assert not mod.matches_pattern("myapp.domain.*")
+        assert not mod.matches_pattern("MYAPP.DOMAIN.*")
+
 
 class TestProjectAndModule:
     def test_project_module_lookup(self) -> None:
@@ -130,6 +137,28 @@ class TestModulePolicy:
 
         assert policy.allows_dependent("myapp.services")
         assert not policy.allows_dependent("external.lib")
+
+    def test_policy_and_deprecated_matching_are_case_sensitive(self) -> None:
+        policy = ModulePolicy(
+            path="app",
+            depends_on=("pkg.HTTP*",),
+            cannot_depend_on=("pkg.Secret*",),
+            visibility=("pkg.Web*",),
+        )
+
+        assert policy.allows_dependency("pkg.HTTPClient")
+        assert not policy.allows_dependency("pkg.httpclient")
+
+        assert policy.forbids_dependency("pkg.Secrets")
+        assert not policy.forbids_dependency("pkg.secrets")
+
+        assert policy.allows_dependent("pkg.WebAPI")
+        assert not policy.allows_dependent("pkg.webapi")
+
+        dep = DeprecatedDependency(source="pkg.Old*", target="pkg.Legacy*")
+        assert dep.matches("pkg.OldService", "pkg.LegacyDB")
+        assert not dep.matches("pkg.oldservice", "pkg.LegacyDB")
+        assert not dep.matches("pkg.OldService", "pkg.legacydb")
 
 
 class TestSuppression:
@@ -263,4 +292,40 @@ class TestSuppression:
             "unmatched_suppressions": 1,
             "expired_suppressions": 0,
         }
+
+    def test_config_suppression_matching_is_case_sensitive(self) -> None:
+        supp = Suppression(
+            kind=SuppressionKind.CONFIG_RULE,
+            source_module="pkg.Service*",
+            target_module="pkg.Repo*",
+            rule_name="forbidden",
+        )
+        exact_case = Finding(
+            id="f1",
+            rule_name="forbidden",
+            contract_type="forbidden",
+            severity=Severity.ERROR,
+            message="err",
+            import_chain=("pkg.ServiceA", "pkg.RepoB"),
+        )
+        wrong_source_case = Finding(
+            id="f2",
+            rule_name="forbidden",
+            contract_type="forbidden",
+            severity=Severity.ERROR,
+            message="err",
+            import_chain=("pkg.servicea", "pkg.RepoB"),
+        )
+        wrong_target_case = Finding(
+            id="f3",
+            rule_name="forbidden",
+            contract_type="forbidden",
+            severity=Severity.ERROR,
+            message="err",
+            import_chain=("pkg.ServiceA", "pkg.repob"),
+        )
+
+        assert supp.matches(exact_case)
+        assert not supp.matches(wrong_source_case)
+        assert not supp.matches(wrong_target_case)
 

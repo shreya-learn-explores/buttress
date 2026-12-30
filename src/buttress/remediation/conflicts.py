@@ -16,8 +16,8 @@ class ConflictDetector:
     """Analyzes remediation proposals for line-range overlaps, contradictory edits, and dependencies."""
 
     @staticmethod
-    def normalize_path(file_path: str | Path) -> str:
-        """Lexically normalize a file path for cross-platform conflict grouping without filesystem access."""
+    def _lexical_normalize(file_path: str | Path) -> str:
+        """Lexically normalize a file path without filesystem access."""
         raw = os.fspath(file_path)
         if not raw or not raw.strip():
             return raw
@@ -41,27 +41,66 @@ class ConflictDetector:
         return posixpath.normpath(slashed)
 
     @staticmethod
-    def _normalize_path(file_path: str | Path) -> str:
+    def normalize_path(file_path: str | Path, project_root: str | Path | None = None) -> str:
+        """Normalize a file path for cross-platform conflict grouping, resolving against project_root when provided."""
+        normalized = ConflictDetector._lexical_normalize(file_path)
+        if not normalized or not normalized.strip() or project_root is None:
+            return normalized
+
+        root_norm = ConflictDetector._lexical_normalize(project_root)
+        if not root_norm or not root_norm.strip():
+            return normalized
+
+        is_win_drive = len(normalized) >= 2 and normalized[0].isalpha() and normalized[1] == ":" and (len(normalized) == 2 or normalized[2] == "/")
+        is_abs = normalized.startswith("/") or is_win_drive
+        if not is_abs:
+            return normalized
+
+        root_clean = root_norm if root_norm == "/" else root_norm.rstrip("/")
+        if normalized == root_clean:
+            return "."
+        prefix = "/" if root_clean == "/" else f"{root_clean}/"
+        if normalized.startswith(prefix):
+            return normalized[len(prefix):]
+        # On Windows, compare drive letters case-insensitively when both paths use drive roots.
+        if (
+            is_win_drive
+            and len(root_clean) >= 2
+            and root_clean[0].isalpha()
+            and root_clean[1] == ":"
+            and normalized[0].lower() == root_clean[0].lower()
+            and normalized[1:].startswith(prefix[1:])
+        ):
+            return normalized[len(prefix):]
+
+        return normalized
+
+    @staticmethod
+    def _normalize_path(file_path: str | Path, project_root: str | Path | None = None) -> str:
         """Backward-compatible alias for ``normalize_path()``."""
-        return ConflictDetector.normalize_path(file_path)
+        return ConflictDetector.normalize_path(file_path, project_root=project_root)
 
     @staticmethod
     def _group_proposals_by_file(
         proposals: Sequence[RemediationProposal],
+        project_root: str | Path | None = None,
     ) -> dict[str, list[RemediationProposal]]:
-        """Group proposals with edits by their lexically normalized file path."""
+        """Group proposals with edits by their normalized file path."""
         by_file: dict[str, list[RemediationProposal]] = defaultdict(list)
         for proposal in proposals:
             if proposal.file_path and proposal.edits:
-                norm_path = ConflictDetector.normalize_path(proposal.file_path)
+                norm_path = ConflictDetector.normalize_path(proposal.file_path, project_root=project_root)
                 by_file[norm_path].append(proposal)
         return by_file
 
     @staticmethod
-    def detect_conflicts(proposals: Sequence[RemediationProposal]) -> list[str]:
+    def detect_conflicts(
+        proposals: Sequence[RemediationProposal],
+        project_root: str | Path | None = None,
+    ) -> list[str]:
         """Detect conflicting proposals across the same files."""
         conflicts: list[str] = []
-        by_file = ConflictDetector._group_proposals_by_file(proposals)
+        by_file = ConflictDetector._group_proposals_by_file(proposals, project_root=project_root)
 
         for file_path, file_proposals in by_file.items():
             if len(file_proposals) <= 1:
@@ -85,10 +124,13 @@ class ConflictDetector:
         return conflicts
 
     @staticmethod
-    def find_conflicting_proposals(proposals: Sequence[RemediationProposal]) -> dict[str, list[str]]:
+    def find_conflicting_proposals(
+        proposals: Sequence[RemediationProposal],
+        project_root: str | Path | None = None,
+    ) -> dict[str, list[str]]:
         """Identify which proposals conflict with other proposals by proposal_id."""
         conflicts_by_id: dict[str, list[str]] = defaultdict(list)
-        by_file = ConflictDetector._group_proposals_by_file(proposals)
+        by_file = ConflictDetector._group_proposals_by_file(proposals, project_root=project_root)
 
         for file_path, file_proposals in by_file.items():
             if len(file_proposals) <= 1:

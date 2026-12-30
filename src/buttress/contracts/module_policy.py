@@ -88,7 +88,7 @@ class ModulePolicyContract(BaseContract):
         start_time = time.time()
         findings: list[Finding] = []
         ignore_rules = [IgnoreRule(rule) for rule in self.ignore_imports]
-        graph = filter_ignored_edges(graph, ignore_rules)
+        graph = filter_ignored_edges(graph, ignore_rules, edge_in_scope=self._is_edge_in_scope)
 
         self._evaluate_source_policies(graph, findings)
         self._evaluate_target_policies(graph, findings)
@@ -114,18 +114,51 @@ class ModulePolicyContract(BaseContract):
         policy = self._find_matching_policy(module_name)
         return bool(policy and policy.is_unchecked)
 
+    def _is_edge_in_scope(self, src_node: str, tgt_node: str) -> bool:
+        """Return True if (src_node, tgt_node) is governed by any non-unchecked source or target policy."""
+        if src_node == tgt_node or self._is_node_unchecked(src_node):
+            return False
+        if any(
+            not p.is_unchecked
+            and p.matches_source(src_node)
+            and (p.path in ("*", "**") or not p.matches_source(tgt_node))
+            for p in self.policies
+        ):
+            return True
+        target_policy = self._find_matching_policy(tgt_node)
+        return bool(
+            target_policy
+            and not target_policy.is_unchecked
+            and (target_policy.path in ("*", "**") or not target_policy.matches_source(src_node))
+        )
+
     def _evaluate_source_policies(self, graph: DependencyGraph, findings: list[Finding]) -> None:
         """Evaluate source-side cannot_depend_on, deprecated_dependencies, and depends_on rules."""
+        # Only the most specific source policy controls dependencies. Deprecation
+        # directives still accumulate from every matching, checked source policy.
+        effective_policies = {n: self._find_matching_policy(n) for n in graph.nodes}
+        seen_deprecations: set[tuple[str, str, DeprecatedDependency]] = set()
+        evaluated_sources: set[str] = set()
         for policy in self.policies:
             if policy.is_unchecked:
                 continue
 
             governed_nodes = [
-                n for n in graph.nodes
-                if policy.matches_source(n) and not self._is_node_unchecked(n)
+                n for n, effective_policy in effective_policies.items()
+                if effective_policy is not None
+                and not effective_policy.is_unchecked
+                and policy.matches_source(n)
             ]
 
             for src_node in sorted(governed_nodes):
+                governs_dependencies = (
+                    effective_policies[src_node] is policy and src_node not in evaluated_sources
+                )
+                if governs_dependencies:
+                    evaluated_sources.add(src_node)
+                elif not policy.deprecated_dependencies:
+                    continue
+
                 for tgt_node in sorted(graph.direct_dependencies(src_node)):
                     # Internal dependencies within the policy module itself are always allowed
                     if tgt_node == src_node:
@@ -137,7 +170,7 @@ class ModulePolicyContract(BaseContract):
                     loc = edge.sites[0].location if edge and edge.sites else None
 
                     # 1. Check cannot_depend_on (explicitly forbidden)
-                    if policy.forbids_dependency(tgt_node):
+                    if governs_dependencies and policy.forbids_dependency(tgt_node):
                         fp = compute_finding_fingerprint(
                             rule_name=self.name,
                             contract_type=self.contract_type,
@@ -165,7 +198,9 @@ class ModulePolicyContract(BaseContract):
 
                     # 2. Check deprecated dependencies
                     for dep_dir in policy.deprecated_dependencies:
-                        if dep_dir.matches(src_node, tgt_node):
+                        dep_key = (src_node, tgt_node, dep_dir)
+                        if dep_key not in seen_deprecations and dep_dir.matches(src_node, tgt_node):
+                            seen_deprecations.add(dep_key)
                             is_expired = dep_dir.is_expired()
                             dep_severity = Severity.ERROR if is_expired else Severity.WARNING
                             status_msg = "Expired deprecated dependency" if is_expired else "Deprecated dependency"
@@ -195,6 +230,9 @@ class ModulePolicyContract(BaseContract):
                                     fingerprint=fp,
                                 )
                             )
+
+                    if not governs_dependencies:
+                        continue
 
                     # 3. Check depends_on (utility targets may be imported without explicit declaration unless forbidden)
                     target_policy = self._find_matching_policy(tgt_node)

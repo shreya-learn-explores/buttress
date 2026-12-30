@@ -69,6 +69,70 @@ class TestDependencyGraph:
         assert self_chain["myapp.services"] == ["myapp.services"]
         assert self_chain["myapp.domain"] == ["myapp.services", "myapp.domain"]
 
+    def test_find_all_chains_when_source_equals_target(self) -> None:
+        loc = SourceLocation(Path("a.py"), 1, 0)
+        graph = DependencyGraph.from_import_statements(
+            [
+                ImportStatement("a", "b", loc, ImportKind.DIRECT),
+                ImportStatement("b", "a", loc, ImportKind.DIRECT),
+            ]
+        )
+
+        assert graph.find_all_chains("a", "a") == [["a", "b", "a"]]
+        assert graph.find_all_chains("a", "a", max_depth=1) == []
+        assert graph.find_all_chains("a", "a", max_depth=2) == [["a", "b", "a"]]
+
+        self_loop = DependencyGraph.from_import_statements(
+            [ImportStatement("a", "a", loc, ImportKind.DIRECT)]
+        )
+        assert self_loop.find_all_chains("a", "a") == [["a", "a"]]
+
+    def test_find_all_chains_deterministic_order(self) -> None:
+        loc = SourceLocation(Path("a.py"), 1, 0)
+        graph = DependencyGraph.from_import_statements(
+            [
+                ImportStatement("a", "c", loc, ImportKind.DIRECT),
+                ImportStatement("c", "d", loc, ImportKind.DIRECT),
+                ImportStatement("a", "b", loc, ImportKind.DIRECT),
+                ImportStatement("b", "d", loc, ImportKind.DIRECT),
+            ]
+        )
+
+        assert graph.find_all_chains("a", "d") == [
+            ["a", "b", "d"],
+            ["a", "c", "d"],
+        ]
+
+    def test_find_all_chains_deterministic_across_hash_seeds(self) -> None:
+        import os
+        import subprocess
+        import sys
+
+        snippet = (
+            "from pathlib import Path; "
+            "from buttress.domain.graph import DependencyGraph; "
+            "from buttress.domain.import_statement import ImportKind, ImportStatement; "
+            "from buttress.domain.module import SourceLocation; "
+            "loc = SourceLocation(Path('a.py'), 1, 0); "
+            "edges = [('a','c'),('c','d'),('a','b'),('b','d')]; "
+            "g = DependencyGraph.from_import_statements("
+            "[ImportStatement(u,v,loc,ImportKind.DIRECT) for u,v in edges]); "
+            "print(g.find_all_chains('a','d'))"
+        )
+
+        outputs = set()
+        for seed in (1, 7, 13, 42, 99):
+            env = os.environ.copy()
+            env["PYTHONHASHSEED"] = str(seed)
+            output = subprocess.check_output(
+                [sys.executable, "-c", snippet],
+                env=env,
+                text=True,
+            ).strip()
+            outputs.add(output)
+
+        assert outputs == {"[['a', 'b', 'd'], ['a', 'c', 'd']]"}
+
     def test_find_cycles_tarjan(self, cyclic_graph: DependencyGraph) -> None:
         cycles = cyclic_graph.find_cycles()
         assert len(cycles) >= 1

@@ -55,60 +55,88 @@ def _format_toml_assignment(key: str, value: Any) -> str:
     return tomli_w.dumps({key: value}).rstrip("\n")
 
 
-def _strip_inline_comment(line: str) -> str:
-    """Return content outside TOML string literals for bracket counting."""
-    in_single = False
-    in_double = False
-    escaped = False
-    out: list[str] = []
+def _scan_toml_line(
+    line: str,
+    bracket_depth: int,
+    multiline_delimiter: str | None,
+) -> tuple[int, str | None]:
+    """Advance bracket depth and multiline-string state across one TOML line."""
     i = 0
-    while i < len(line):
+    length = len(line)
+    quote = multiline_delimiter
+    while i < length:
         ch = line[i]
-        if escaped:
-            escaped = False
+        if quote == '"""':
+            if ch == "\\":
+                i += 2
+                continue
+            if line.startswith('"""', i):
+                while i < length and line[i] == '"':
+                    i += 1
+                quote = None
+                continue
             i += 1
             continue
-        if ch == "\\" and in_double:
-            escaped = True
+        if quote == "'''":
+            if line.startswith("'''", i):
+                while i < length and line[i] == "'":
+                    i += 1
+                quote = None
+                continue
             i += 1
             continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
+        if quote == '"':
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+
+        if ch == "#":
             break
-        elif not in_single and not in_double:
-            out.append(ch)
+        if ch == '"':
+            if line.startswith('"""', i):
+                quote = '"""'
+                i += 3
+            else:
+                quote = '"'
+                i += 1
+            continue
+        if ch == "'":
+            if line.startswith("'''", i):
+                quote = "'''"
+                i += 3
+            else:
+                quote = "'"
+                i += 1
+            continue
+        if ch in "[{":
+            bracket_depth += 1
+        elif ch in "]}":
+            bracket_depth -= 1
         i += 1
-    return "".join(out)
+
+    return bracket_depth, quote if quote in ('"""', "'''") else None
 
 
 def _find_value_end_line(lines: list[str], start_idx: int, initial_rhs: str) -> int:
     """Find the inclusive end line index of a possibly multiline TOML value."""
-    # Check triple-quoted string spans or multiline brackets
-    clean_first = _strip_inline_comment(initial_rhs)
-    balance = (
-        clean_first.count("[") - clean_first.count("]")
-        + clean_first.count("{") - clean_first.count("}")
-    )
-    triple_double = initial_rhs.count('"""') % 2 == 1
-    triple_single = initial_rhs.count("'''") % 2 == 1
-
+    bracket_depth, multiline_delimiter = _scan_toml_line(initial_rhs, 0, None)
     idx = start_idx
-    while (balance > 0 or triple_double or triple_single) and idx + 1 < len(lines):
+    while (
+        bracket_depth > 0 or multiline_delimiter is not None
+    ) and idx + 1 < len(lines):
         idx += 1
-        line = lines[idx]
-        if triple_double:
-            if '"""' in line and line.count('"""') % 2 == 1:
-                triple_double = False
-            continue
-        if triple_single:
-            if "'''" in line and line.count("'''") % 2 == 1:
-                triple_single = False
-            continue
-        cleaned = _strip_inline_comment(line)
-        balance += cleaned.count("[") - cleaned.count("]") + cleaned.count("{") - cleaned.count("}")
+        bracket_depth, multiline_delimiter = _scan_toml_line(
+            lines[idx], bracket_depth, multiline_delimiter
+        )
     return idx
 
 
@@ -142,10 +170,16 @@ def _locate_target_span(lines: list[str], is_pyproject: bool) -> tuple[int, int,
     For `pyproject.toml`, targets `[tool.buttress]` until the next table header.
     """
     section_names: list[tuple[int, str]] = []
+    bracket_depth = 0
+    multiline_delimiter: str | None = None
     for idx, line in enumerate(lines):
-        m = _HEADER_RE.match(line)
-        if m:
-            section_names.append((idx, m.group(1).strip()))
+        if multiline_delimiter is None and bracket_depth == 0:
+            m = _HEADER_RE.match(line)
+            if m:
+                section_names.append((idx, m.group(1).strip()))
+        bracket_depth, multiline_delimiter = _scan_toml_line(
+            line, bracket_depth, multiline_delimiter
+        )
 
     if is_pyproject:
         for i, (line_idx, hdr) in enumerate(section_names):

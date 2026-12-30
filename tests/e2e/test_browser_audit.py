@@ -19,7 +19,7 @@ from typing import Generator
 import pytest
 
 pytest.importorskip("playwright", reason="playwright is required for live browser E2E tests")
-from playwright.sync_api import Browser, sync_playwright
+from playwright.sync_api import Browser, expect, sync_playwright
 
 from buttress.api.project import Project
 from buttress.server.server import ButtressServer
@@ -1254,3 +1254,123 @@ unmatched_ignore_severity = "info"
             assert result["after"] == pytest.approx(result["before"] * 1.12, abs=0.002)
         finally:
             context.close()
+
+    def test_no_duplicate_api_requests_on_load_and_navigation(
+        self, audit_project: tuple[ButtressServer, str, Path], browser: Browser
+    ) -> None:
+        """Initial load and sidebar navigation must render each view once without duplicate API calls."""
+        _, url, _ = audit_project
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        try:
+            page = context.new_page()
+            requests_seen: list[str] = []
+            page.on(
+                "request",
+                lambda req: requests_seen.append(req.url.removeprefix(url))
+                if "/api/v1/" in req.url
+                else None,
+            )
+
+            page.goto(f"{url}/", wait_until="networkidle")
+            page.wait_for_selector("#view-overview", state="visible")
+            page.wait_for_timeout(150)
+
+            overview_counts: dict[str, int] = {}
+            for path in requests_seen:
+                overview_counts[path] = overview_counts.get(path, 0) + 1
+            duplicates_on_load = {k: v for k, v in overview_counts.items() if v > 1}
+            assert duplicates_on_load == {}, f"Duplicate API requests on initial load: {duplicates_on_load}"
+
+            requests_seen.clear()
+            page.click('.nav-item[data-view="remediation"]')
+            page.wait_for_selector("#view-remediation", state="visible")
+            page.wait_for_timeout(150)
+
+            nav_counts: dict[str, int] = {}
+            for path in requests_seen:
+                nav_counts[path] = nav_counts.get(path, 0) + 1
+            duplicates_on_nav = {k: v for k, v in nav_counts.items() if v > 1}
+            assert duplicates_on_nav == {}, f"Duplicate API requests on navigation: {duplicates_on_nav}"
+        finally:
+            context.close()
+
+    def test_architecture_filtered_summary_and_selection(
+        self, audit_project: tuple[ButtressServer, str, Path], browser: Browser
+    ) -> None:
+        _, url, _ = audit_project
+        with browser.new_context() as context:
+            page = context.new_page()
+            page.goto(f"{url}#architecture")
+            summary = page.locator("#arch-graph-summary")
+            expect(summary).to_contain_text("· 1 cycle")
+            page.click("#btn-toggle-view-mode")
+            page.locator(".btn-table-inspect[data-mod='ecommerce.domain']").click()
+            details = page.locator("#arch-details-body")
+            expect(details).to_contain_text("ecommerce.domain")
+            page.fill("#arch-search-input", "ecommerce.domain")
+            expect(details).to_contain_text("ecommerce.domain")
+            expect(summary).to_have_text("1 module · 1 container · 0 edges · 0 cycles")
+            page.fill("#arch-search-input", "ecommerce.models")
+            expect(details).to_contain_text("No Module Selected")
+            page.fill("#arch-search-input", "")
+            assert summary.inner_text().endswith("· 1 cycle")
+            expect(details).to_contain_text("No Module Selected")
+
+    def test_violation_severity_and_hidden_selection(
+        self, audit_project: tuple[ButtressServer, str, Path], browser: Browser
+    ) -> None:
+        _, url, _ = audit_project
+        findings = [
+            {"id": level, "rule_name": f"Rule {level}", "severity": level}
+            for level in ("error", "warning", "info", "hint")
+        ]
+        with browser.new_context() as context:
+            page = context.new_page()
+            page.route("**/api/v1/check", lambda route: route.fulfill(json={"active_violations": findings}))
+            page.route("**/api/v1/violations/error", lambda route: route.fulfill(json=findings[0]))
+            page.goto(f"{url}#violations")
+            details = page.locator("#vio-detail-panel")
+            expect(details).to_contain_text("Rule error")
+            for level in ("error", "warning", "info", "hint"):
+                page.select_option("#vio-sev-filter", level)
+                expect(page.locator("#vio-table-wrap tbody tr")).to_have_attribute("data-vid", level)
+                expect(details).to_contain_text("Rule error" if level == "error" else "No Violation Selected")
+            page.select_option("#vio-sev-filter", "all")
+            expect(page.locator("#vio-table-wrap tbody tr")).to_have_count(4)
+            expect(page.locator("#vio-table-wrap .row-selected")).to_have_count(0)
+
+    def test_non_git_impact_and_overview(
+        self, audit_project: tuple[ButtressServer, str, Path], browser: Browser
+    ) -> None:
+        _, url, _ = audit_project
+        with browser.new_context() as context:
+            page = context.new_page()
+            page.goto(f"{url}#impact")
+            impact = page.locator("#impact-body")
+            expect(impact).to_contain_text("All tests (non-Git fallback)")
+            expect(impact).not_to_contain_text("100%")
+            expect(impact).not_to_contain_text("No Modules Impacted")
+            page.goto(f"{url}#overview")
+            activity = page.locator("#ov-activity-body")
+            expect(activity).to_contain_text("All tests (non-Git fallback)")
+            expect(activity).not_to_contain_text("Working Tree Blast Radius")
+            expect(activity).not_to_contain_text("0 files")
+
+    def test_git_impact_preserves_module_metrics(
+        self, audit_project: tuple[ButtressServer, str, Path], browser: Browser
+    ) -> None:
+        _, url, _ = audit_project
+        with browser.new_context() as context:
+            page = context.new_page()
+            impact = {
+                "is_git": True,
+                "all_tests_triggered": False,
+                "changed_modules": ["ecommerce.models"],
+                "impacted_modules": ["ecommerce.models", "ecommerce.domain"],
+            }
+            page.route("**/api/v1/test-impact", lambda route: route.fulfill(json=impact))
+            page.goto(f"{url}#impact")
+            expect(page.locator("#impact-body")).to_contain_text("Workspace Module Impact Ratio")
+            expect(page.locator("#impacted-mods-list .btn-imp-mod")).to_have_count(2)
+            page.goto(f"{url}#overview")
+            expect(page.locator("#ov-activity-body")).to_contain_text("Working Tree Blast Radius")

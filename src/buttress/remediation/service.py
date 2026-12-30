@@ -154,11 +154,13 @@ class RemediationService:
         seen_finding_ids: set[str] = set()
         seen_edit_signatures: set[tuple[str, tuple[tuple[int, int, int, int, str], ...]]] = set()
 
+        project_root = getattr(project, "root", getattr(project, "project_root", None)) if project else None
+
         for prop in proposals:
             if prop.finding_id in seen_finding_ids:
                 continue
             if prop.fixability == FixabilityStatus.AUTOMATIC and prop.file_path and prop.edits:
-                norm_file = ConflictDetector.normalize_path(prop.file_path)
+                norm_file = ConflictDetector.normalize_path(prop.file_path, project_root=project_root)
                 edit_sig = tuple(
                     (e.start_line, e.start_col, e.end_line, e.end_col, e.replacement)
                     for e in prop.edits
@@ -172,8 +174,8 @@ class RemediationService:
             deduped_proposals.append(prop)
 
         # Detect conflicts among all proposals
-        conflicts = ConflictDetector.detect_conflicts(deduped_proposals)
-        conflicts_by_id = ConflictDetector.find_conflicting_proposals(deduped_proposals)
+        conflicts = ConflictDetector.detect_conflicts(deduped_proposals, project_root=project_root)
+        conflicts_by_id = ConflictDetector.find_conflicting_proposals(deduped_proposals, project_root=project_root)
 
         resolved_proposals = []
         for prop in deduped_proposals:
