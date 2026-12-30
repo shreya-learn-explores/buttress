@@ -242,3 +242,4 @@ def config_migrate(
     else:
         click.echo(toml_output)
 
+
