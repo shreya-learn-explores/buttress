@@ -38,6 +38,7 @@ Please follow these rules when updating this file:
 - [pranshulrajyan](https://github.com/pranshulrajyan)
 - [priyanshi-100506](https://github.com/priyanshi-100506)
 - [ShashankS1011](https://github.com/ShashankS1011)
+- [shreya-learn-explores](https://github.com/shreya-learn-explores)
 - [simplyhasrat](https://github.com/simplyhasrat)
 - [Subhadip-Paul2006](https://github.com/Subhadip-Paul2006)
 - [sumeetguptas30-cyber](https://github.com/sumeetguptas30-cyber)

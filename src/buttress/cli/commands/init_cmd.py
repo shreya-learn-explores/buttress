@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 import click
 from rich.console import Console
+from rich.markup import escape
 
 from buttress.application.context import ApplicationContext
 from buttress.configuration.discovery import (
     discover_project_packages,
     discover_source_roots,
 )
+from buttress.configuration.writer import update_pyproject_buttress_config
 from buttress.domain.exceptions import ConfigurationError
-from buttress.utils.atomic_write import update_toml_transaction
 
 console = Console()
 err_console = Console(stderr=True)
@@ -134,34 +135,16 @@ def init_cmd(
             for pkg in packages
         ]
 
-    # Preserve existing pyproject.toml tables.
+    # Write configuration atomically, preserving existing tables in pyproject.toml
     if target_path.name == "pyproject.toml":
-
-        def update_config(data: dict[str, Any]) -> None:
-            tool = data.setdefault("tool", {})
-            if not isinstance(tool, dict):
-                raise ConfigurationError(
-                    "'tool' in pyproject.toml must be a TOML table."
-                )
-
-            buttress = tool.setdefault("buttress", {})
-            if not isinstance(buttress, dict):
-                raise ConfigurationError(
-                    "'tool.buttress' in pyproject.toml must be a TOML table."
-                )
-
-            buttress.update(config_dict)
-
         try:
-            update_toml_transaction(target_path, update_config)
+            update_pyproject_buttress_config(target_path, config_dict)
         except ConfigurationError as exc:
-            err_console.print(
-                f"[bold red]Configuration Error:[/bold red] {exc.message}"
-            )
+            err_console.print(f"[bold red]Configuration Error:[/bold red] {escape(exc.message)}")
             raise click.exceptions.Exit(3) from None
-
     else:
         from buttress.utils.atomic_write import atomic_write_toml
+
         atomic_write_toml(target_path, config_dict)
 
     console.print(f"[bold green]✓ Successfully initialized Buttress configuration at {target_path}[/bold green]")
@@ -169,9 +152,3 @@ def init_cmd(
     console.print("  1. Run [cyan]buttress scan[/cyan] to inspect discovered imports and modules.")
     console.print("  2. Run [cyan]buttress sync[/cyan] to record discovered module dependencies.")
     console.print("  3. Run [cyan]buttress check[/cyan] to enforce architectural contracts.\n")
-
-
-
-
-
-
